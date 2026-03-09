@@ -1,0 +1,143 @@
+module Toast.Config exposing
+    ( Config
+    , Position(..)
+    , defaults
+    , withPosition
+    , withMaxVisible
+    , withDefaultDuration
+    , withPauseOnHover
+    , withEnterDuration
+    , withExitDuration
+    , withMaxQueue
+    , positionToString
+    )
+
+{-| Configuration for the toast notification system.
+
+Provides a builder-style API for configuring toast behavior including
+positioning, timing, visibility limits, and animation durations.
+
+# Types
+@docs Config, Position
+
+# Defaults
+@docs defaults
+
+# Builder
+@docs withPosition, withMaxVisible, withDefaultDuration, withPauseOnHover
+@docs withEnterDuration, withExitDuration, withMaxQueue
+
+# Helpers
+@docs positionToString
+-}
+
+
+{-| Screen position for the toast container. Determines the
+`data-position` attribute emitted on the container element,
+which consumers use for CSS positioning. -}
+type Position
+    = TopLeft
+    | TopCenter
+    | TopRight
+    | BottomLeft
+    | BottomCenter
+    | BottomRight
+
+
+{-| Configuration record for the toast system.
+
+- `position`: Where toasts appear on screen.
+- `maxVisible`: Maximum toasts rendered at once; overflow is queued.
+- `defaultDuration`: Default auto-dismiss duration in milliseconds.
+- `pauseOnHover`: Whether hovering pauses all active timers.
+- `enterDurationMs`: Time in Entering state for CSS enter animation.
+- `exitDurationMs`: Time in Exiting state for CSS exit animation.
+- `maxQueue`: Maximum queued (not-yet-visible) toasts before oldest are dropped.
+-}
+type alias Config =
+    { position : Position
+    , maxVisible : Int
+    , defaultDuration : Int
+    , pauseOnHover : Bool
+    , enterDurationMs : Int
+    , exitDurationMs : Int
+    , maxQueue : Int
+    }
+
+
+{-| Sensible default configuration.
+
+- Position: TopRight
+- Max visible: 5
+- Default duration: 5000ms
+- Pause on hover: True
+- Enter animation: 300ms
+- Exit animation: 200ms
+- Max queue: 50
+-}
+defaults : Config
+defaults =
+    { position = TopRight
+    , maxVisible = 5
+    , defaultDuration = 5000
+    , pauseOnHover = True
+    , enterDurationMs = 300
+    , exitDurationMs = 200
+    , maxQueue = 50
+    }
+
+
+{-| Set the screen position for the toast container. -}
+withPosition : Position -> Config -> Config
+withPosition pos config =
+    { config | position = pos }
+
+
+{-| Set the maximum number of simultaneously visible toasts. -}
+withMaxVisible : Int -> Config -> Config
+withMaxVisible n config =
+    { config | maxVisible = max 1 n }
+
+
+{-| Set the default auto-dismiss duration in milliseconds.
+Must be at least 100ms. -}
+withDefaultDuration : Int -> Config -> Config
+withDefaultDuration ms config =
+    { config | defaultDuration = max 100 ms }
+
+
+{-| Enable or disable pausing all timers when any toast is hovered. -}
+withPauseOnHover : Bool -> Config -> Config
+withPauseOnHover enabled config =
+    { config | pauseOnHover = enabled }
+
+
+{-| Set the duration of the enter animation in milliseconds. -}
+withEnterDuration : Int -> Config -> Config
+withEnterDuration ms config =
+    { config | enterDurationMs = max 0 ms }
+
+
+{-| Set the duration of the exit animation in milliseconds. -}
+withExitDuration : Int -> Config -> Config
+withExitDuration ms config =
+    { config | exitDurationMs = max 0 ms }
+
+
+{-| Set the maximum queue size for overflow toasts.
+When exceeded, the oldest queued toasts are dropped. -}
+withMaxQueue : Int -> Config -> Config
+withMaxQueue n config =
+    { config | maxQueue = max 1 n }
+
+
+{-| Convert a Position to its string representation for data attributes. -}
+positionToString : Position -> String
+positionToString position =
+    case position of
+        TopLeft -> "top-left"
+        TopCenter -> "top-center"
+        TopRight -> "top-right"
+        BottomLeft -> "bottom-left"
+        BottomCenter -> "bottom-center"
+        BottomRight -> "bottom-right"

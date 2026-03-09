@@ -1,0 +1,136 @@
+module Test.Config exposing (main)
+
+{-| Tests for Toast.Config module. -}
+
+import Toast.Config as Config exposing (Position(..))
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    describe "Toast.Config"
+        [ defaultsTests
+        , builderTests
+        , positionToStringTests
+        ]
+
+
+defaultsTests : Test
+defaultsTests =
+    describe "defaults"
+        [ test "position is TopRight" <| \_ ->
+            Expect.equal Config.defaults.position TopRight
+        , test "maxVisible is 5" <| \_ ->
+            Expect.equal Config.defaults.maxVisible 5
+        , test "defaultDuration is 5000" <| \_ ->
+            Expect.equal Config.defaults.defaultDuration 5000
+        , test "pauseOnHover is True" <| \_ ->
+            Expect.equal Config.defaults.pauseOnHover True
+        , test "enterDurationMs is 300" <| \_ ->
+            Expect.equal Config.defaults.enterDurationMs 300
+        , test "exitDurationMs is 200" <| \_ ->
+            Expect.equal Config.defaults.exitDurationMs 200
+        , test "maxQueue is 50" <| \_ ->
+            Expect.equal Config.defaults.maxQueue 50
+        ]
+
+
+builderTests : Test
+builderTests =
+    describe "builder functions"
+        [ test "withPosition sets position" <| \_ ->
+            Expect.equal (Config.withPosition BottomCenter Config.defaults).position BottomCenter
+        , test "withPosition TopLeft" <| \_ ->
+            Expect.equal (Config.withPosition TopLeft Config.defaults).position TopLeft
+        , test "withPosition TopCenter" <| \_ ->
+            Expect.equal (Config.withPosition TopCenter Config.defaults).position TopCenter
+        , test "withPosition BottomLeft" <| \_ ->
+            Expect.equal (Config.withPosition BottomLeft Config.defaults).position BottomLeft
+        , test "withPosition BottomRight" <| \_ ->
+            Expect.equal (Config.withPosition BottomRight Config.defaults).position BottomRight
+        , test "withMaxVisible sets value" <| \_ ->
+            Expect.equal (Config.withMaxVisible 10 Config.defaults).maxVisible 10
+        , test "withMaxVisible clamps to 1" <| \_ ->
+            Expect.equal (Config.withMaxVisible 0 Config.defaults).maxVisible 1
+        , test "withMaxVisible clamps negative" <| \_ ->
+            Expect.equal (Config.withMaxVisible -5 Config.defaults).maxVisible 1
+        , test "withDefaultDuration sets value" <| \_ ->
+            Expect.equal (Config.withDefaultDuration 3000 Config.defaults).defaultDuration 3000
+        , test "withDefaultDuration clamps to 100" <| \_ ->
+            Expect.equal (Config.withDefaultDuration 50 Config.defaults).defaultDuration 100
+        , test "withPauseOnHover False" <| \_ ->
+            Expect.equal (Config.withPauseOnHover False Config.defaults).pauseOnHover False
+        , test "withPauseOnHover True" <| \_ ->
+            Expect.equal (Config.withPauseOnHover True Config.defaults).pauseOnHover True
+        , test "withEnterDuration sets value" <| \_ ->
+            Expect.equal (Config.withEnterDuration 500 Config.defaults).enterDurationMs 500
+        , test "withEnterDuration clamps to 0" <| \_ ->
+            Expect.equal (Config.withEnterDuration -10 Config.defaults).enterDurationMs 0
+        , test "withExitDuration sets value" <| \_ ->
+            Expect.equal (Config.withExitDuration 400 Config.defaults).exitDurationMs 400
+        , test "withExitDuration clamps to 0" <| \_ ->
+            Expect.equal (Config.withExitDuration -1 Config.defaults).exitDurationMs 0
+        , test "withMaxQueue sets value" <| \_ ->
+            Expect.equal (Config.withMaxQueue 100 Config.defaults).maxQueue 100
+        , test "withMaxQueue clamps to 1" <| \_ ->
+            Expect.equal (Config.withMaxQueue 0 Config.defaults).maxQueue 1
+        , test "builder chaining" <| \_ ->
+            let
+                config =
+                    Config.defaults
+                        |> Config.withPosition BottomLeft
+                        |> Config.withMaxVisible 3
+                        |> Config.withDefaultDuration 2000
+                        |> Config.withPauseOnHover False
+            in
+            Expect.equal config.position BottomLeft
+        , test "chained maxVisible preserved" <| \_ ->
+            let
+                config =
+                    Config.defaults
+                        |> Config.withMaxVisible 3
+                        |> Config.withDefaultDuration 2000
+            in
+            Expect.equal config.maxVisible 3
+        , test "chained defaultDuration preserved" <| \_ ->
+            let
+                config =
+                    Config.defaults
+                        |> Config.withDefaultDuration 2000
+                        |> Config.withPauseOnHover False
+            in
+            Expect.equal config.defaultDuration 2000
+        , test "withMaxVisible at exactly 1" <| \_ ->
+            Expect.equal (Config.withMaxVisible 1 Config.defaults).maxVisible 1
+        , test "withDefaultDuration at exactly 100" <| \_ ->
+            Expect.equal (Config.withDefaultDuration 100 Config.defaults).defaultDuration 100
+        , test "withEnterDuration at 0" <| \_ ->
+            Expect.equal (Config.withEnterDuration 0 Config.defaults).enterDurationMs 0
+        , test "withExitDuration at 0" <| \_ ->
+            Expect.equal (Config.withExitDuration 0 Config.defaults).exitDurationMs 0
+        , test "withMaxQueue at exactly 1" <| \_ ->
+            Expect.equal (Config.withMaxQueue 1 Config.defaults).maxQueue 1
+        , test "withDefaultDuration negative clamps to 100" <| \_ ->
+            Expect.equal (Config.withDefaultDuration -50 Config.defaults).defaultDuration 100
+        , test "withMaxQueue negative clamps to 1" <| \_ ->
+            Expect.equal (Config.withMaxQueue -10 Config.defaults).maxQueue 1
+        ]
+
+
+positionToStringTests : Test
+positionToStringTests =
+    describe "positionToString"
+        [ test "TopLeft" <| \_ ->
+            Expect.equal (Config.positionToString TopLeft) "top-left"
+        , test "TopCenter" <| \_ ->
+            Expect.equal (Config.positionToString TopCenter) "top-center"
+        , test "TopRight" <| \_ ->
+            Expect.equal (Config.positionToString TopRight) "top-right"
+        , test "BottomLeft" <| \_ ->
+            Expect.equal (Config.positionToString BottomLeft) "bottom-left"
+        , test "BottomCenter" <| \_ ->
+            Expect.equal (Config.positionToString BottomCenter) "bottom-center"
+        , test "BottomRight" <| \_ ->
+            Expect.equal (Config.positionToString BottomRight) "bottom-right"
+        ]

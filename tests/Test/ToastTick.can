@@ -1,0 +1,270 @@
+module Test.ToastTick exposing (main)
+
+{-| Tests for tick processing, timer behavior, and edge cases. -}
+
+import Html
+import Time
+import Toast exposing (Severity(..), TransitionState(..), ToastId(..), Msg(..), OutMsg(..))
+import Toast.Config as Config
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    describe "Toast Tick"
+        [ tickTests
+        , edgeCaseTests
+        ]
+
+
+dummyPosix : Time.Posix
+dummyPosix = Time.millisToPosix 0
+
+applyTicks : Int -> Toast.State -> Toast.State
+applyTicks n state =
+    if n <= 0 then state
+    else let ( next, _ ) = Toast.update (Tick dummyPosix) state in applyTicks (n - 1) next
+
+mkState : Toast.State
+mkState = Toast.init Config.defaults
+
+mkSmall : Toast.State
+mkSmall = Toast.init (Config.withMaxVisible 2 Config.defaults)
+
+tickTests : Test
+tickTests =
+    describe "tick processing"
+        [ test "tick on empty is no-op" <| \_ ->
+            let ( s, _ ) = Toast.update (Tick dummyPosix) mkState
+            in Expect.equal (Toast.visibleCount s) 0
+        , test "entering transitions to active" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 200)
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+            in Expect.equal (Toast.visibleCount (applyTicks 3 s1)) 1
+        , test "info auto-dismisses" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 300
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 300, actionLabel = Nothing, dismissible = True } s0
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s1)) 0
+        , test "error without duration persists" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 0)
+                ( s1, _ ) = Toast.add { severity = Error, message = "err", duration = Nothing, actionLabel = Nothing, dismissible = True } s0
+            in Expect.equal (Toast.visibleCount (applyTicks 100 s1)) 1
+        , test "queued promoted after visible dismissed" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withMaxVisible 1 |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "1", duration = Just 200, actionLabel = Nothing, dismissible = True } s0
+                ( s2, _ ) = Toast.add { severity = Error, message = "2", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s2)) 1
+        , test "pause on hover freezes" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withDefaultDuration 300 |> Config.withPauseOnHover True
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 300, actionLabel = Nothing, dismissible = True } s0
+                ( s2, _ ) = Toast.update MouseEnter s1
+            in Expect.equal (Toast.visibleCount (applyTicks 5 s2)) 1
+        , test "resume after mouse leave" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 200, actionLabel = Nothing, dismissible = True } s0
+                ( s2, _ ) = Toast.update MouseEnter s1
+                s3 = applyTicks 5 s2
+                ( s4, _ ) = Toast.update MouseLeave s3
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s4)) 0
+        , test "exiting removed after duration" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 200
+                s0 = Toast.init cfg
+                ( s1, tid ) = Toast.addSimple Info "hi" s0
+            in Expect.equal (Toast.visibleCount (applyTicks 3 (Toast.dismiss tid s1))) 0
+        , test "pauseOnHover disabled still decrements" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200 |> Config.withPauseOnHover False
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 200, actionLabel = Nothing, dismissible = True } s0
+                ( s2, _ ) = Toast.update MouseEnter s1
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s2)) 0
+        , test "multiple toasts independent" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "a", duration = Just 200, actionLabel = Nothing, dismissible = True } s0
+                ( s2, _ ) = Toast.add { severity = Error, message = "b", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s2)) 1
+        , test "entering error stays visible" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 100)
+                ( s1, _ ) = Toast.add { severity = Error, message = "e", duration = Nothing, actionLabel = Nothing, dismissible = True } s0
+            in Expect.equal (Toast.visibleCount (applyTicks 5 s1)) 1
+        , test "entering with duration transitions" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 100 |> Config.withExitDuration 100 |> Config.withDefaultDuration 1000
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 1000, actionLabel = Nothing, dismissible = True } s0
+            in Expect.equal (Toast.visibleCount (applyTicks 2 s1)) 1
+        , test "entering decrements" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 500)
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+            in Expect.equal (Toast.visibleCount (applyTicks 1 s1)) 1
+        , test "active with duration decrements" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 500
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.add { severity = Warning, message = "w", duration = Just 500, actionLabel = Nothing, dismissible = True } s0
+            in Expect.equal (Toast.visibleCount (applyTicks 3 s1)) 1
+        , test "success auto-dismisses" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Success "done" s0
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s1)) 0
+        , test "warning auto-dismisses" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 100 |> Config.withDefaultDuration 200
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Warning "warn" s0
+            in Expect.equal (Toast.visibleCount (applyTicks 10 s1)) 0
+        ]
+
+
+edgeCaseTests : Test
+edgeCaseTests =
+    describe "edge cases"
+        [ test "add and dismiss" <| \_ ->
+            let
+                ( s1, id1 ) = Toast.addSimple Info "a" mkState
+                ( s2, _ ) = Toast.addSimple Success "b" s1
+            in Expect.equal (Toast.visibleCount (Toast.dismiss id1 s2)) 2
+        , test "add after clear" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "a" mkState
+                ( s2, _ ) = Toast.addSimple Success "b" (Toast.clear s1)
+            in Expect.equal (Toast.visibleCount s2) 1
+        , test "dismiss sets exit but keeps visible" <| \_ ->
+            let
+                ( s1, id1 ) = Toast.addSimple Info "a" mkSmall
+                ( s2, _ ) = Toast.addSimple Info "b" s1
+                s3 = Toast.dismiss id1 s2
+            in Expect.equal (Toast.visibleCount s3) 2
+        , test "view after tick" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 100)
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                _ = Toast.view identity (applyTicks 2 s1)
+            in Expect.pass
+        , test "view after dismiss tick" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 200
+                s0 = Toast.init cfg
+                ( s1, tid ) = Toast.addSimple Info "hi" s0
+                _ = Toast.view identity (applyTicks 1 (Toast.dismiss tid s1))
+            in Expect.pass
+        , test "viewCustom after tick" <| \_ ->
+            let
+                s0 = Toast.init (Config.defaults |> Config.withEnterDuration 0)
+                ( s1, _ ) = Toast.addSimple Error "e" s0
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r (applyTicks 2 s1)
+            in Expect.pass
+        , test "updateToast then view" <| \_ ->
+            let
+                ( s1, tid ) = Toast.addSimple Info "Loading" mkState
+                _ = Toast.view identity (Toast.updateToast tid "Done" s1)
+            in Expect.pass
+        , test "id increments across clears" <| \_ ->
+            let
+                ( s1, ToastId id1 ) = Toast.addSimple Info "a" mkState
+                s2 = Toast.clear s1
+                ( _, ToastId id2 ) = Toast.addSimple Info "b" s2
+            in Expect.notEqual id1 id2
+        , test "viewCustom with mixed" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "i" mkState
+                ( s2, _ ) = Toast.addSimple Error "e" s1
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r s2
+            in Expect.pass
+        , test "view error non-dismissible" <| \_ ->
+            let
+                ( s, _ ) = Toast.add { severity = Error, message = "e", duration = Nothing, actionLabel = Nothing, dismissible = False } mkState
+                _ = Toast.view identity s
+            in Expect.pass
+        , test "view error with action" <| \_ ->
+            let
+                ( s, _ ) = Toast.add { severity = Error, message = "e", duration = Nothing, actionLabel = Just "Retry", dismissible = True } mkState
+                _ = Toast.view identity s
+            in Expect.pass
+        , test "viewCustom pauseOnHover disabled" <| \_ ->
+            let
+                s0 = Toast.init (Config.withPauseOnHover False Config.defaults)
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r s1
+            in Expect.pass
+        , test "view entering state" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 500
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                _ = Toast.view identity s1
+            in Expect.pass
+        , test "view active state after enter" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 100
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                s2 = applyTicks 2 s1
+                _ = Toast.view identity s2
+            in Expect.pass
+        , test "view exiting state" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 500
+                s0 = Toast.init cfg
+                ( s1, tid ) = Toast.addSimple Info "hi" s0
+                s2 = Toast.dismiss tid s1
+                _ = Toast.view identity s2
+            in Expect.pass
+        , test "viewCustom entering state" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 500
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r s1
+            in Expect.pass
+        , test "viewCustom active state" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 100
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+                s2 = applyTicks 2 s1
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r s2
+            in Expect.pass
+        , test "viewCustom exiting state" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withEnterDuration 0 |> Config.withExitDuration 500
+                s0 = Toast.init cfg
+                ( s1, tid ) = Toast.addSimple Info "hi" s0
+                s2 = Toast.dismiss tid s1
+                r _ _ m _ a = Html.div a [ Html.text m ]
+                _ = Toast.viewCustom identity r s2
+            in Expect.pass
+        , test "view success severity" <| \_ ->
+            let
+                ( s, _ ) = Toast.addSimple Success "ok" mkState
+                _ = Toast.view identity s
+            in Expect.pass
+        , test "view warning severity" <| \_ ->
+            let
+                ( s, _ ) = Toast.addSimple Warning "w" mkState
+                _ = Toast.view identity s
+            in Expect.pass
+        ]

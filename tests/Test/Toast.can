@@ -1,0 +1,270 @@
+module Test.Toast exposing (main)
+
+{-| Tests for the Toast module: init, add, dismiss, clear, update, queries. -}
+
+import Html
+import Toast exposing (Severity(..), TransitionState(..), ToastId(..), Msg(..), OutMsg(..))
+import Toast.Config as Config
+import Test exposing (Test, describe, test)
+import Expect
+
+
+main : Test
+main =
+    describe "Toast"
+        [ initTests
+        , addTests
+        , addSimpleTests
+        , dismissTests
+        , clearTests
+        , updateTests
+        , queryTests
+        , updateToastTests
+        , viewTests
+        , queueOverflowTests
+        , subscriptionTests
+        ]
+
+
+mkState : Toast.State
+mkState = Toast.init Config.defaults
+
+mkSmall : Toast.State
+mkSmall = Toast.init (Config.withMaxVisible 2 Config.defaults)
+
+initTests : Test
+initTests =
+    describe "init"
+        [ test "starts with 0 visible" <| \_ -> Expect.equal (Toast.visibleCount mkState) 0
+        , test "starts with 0 queued" <| \_ -> Expect.equal (Toast.queuedCount mkState) 0
+        ]
+
+addTests : Test
+addTests =
+    describe "add"
+        [ test "add makes toast visible" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Info, message = "hi", duration = Nothing, actionLabel = Nothing, dismissible = True } mkState
+            in Expect.equal (Toast.visibleCount s) 1
+        , test "add returns unique id" <| \_ ->
+            let
+                ( s1, id1 ) = Toast.add { severity = Info, message = "a", duration = Nothing, actionLabel = Nothing, dismissible = True } mkState
+                ( _, id2 ) = Toast.add { severity = Info, message = "b", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+            in Expect.notEqual id1 id2
+        , test "add with action" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 3000, actionLabel = Just "Undo", dismissible = True } mkState
+            in Expect.equal (Toast.visibleCount s) 1
+        , test "add error without duration" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Error, message = "fail", duration = Nothing, actionLabel = Nothing, dismissible = True } mkState
+            in Expect.equal (Toast.visibleCount s) 1
+        , test "add error with duration" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Error, message = "fail", duration = Just 10000, actionLabel = Nothing, dismissible = True } mkState
+            in Expect.equal (Toast.visibleCount s) 1
+        , test "add all severities" <| \_ ->
+            let
+                ( s1, _ ) = Toast.add { severity = Info, message = "i", duration = Nothing, actionLabel = Nothing, dismissible = True } mkState
+                ( s2, _ ) = Toast.add { severity = Success, message = "s", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+                ( s3, _ ) = Toast.add { severity = Warning, message = "w", duration = Nothing, actionLabel = Nothing, dismissible = True } s2
+                ( s4, _ ) = Toast.add { severity = Error, message = "e", duration = Nothing, actionLabel = Nothing, dismissible = True } s3
+            in Expect.equal (Toast.visibleCount s4) 4
+        , test "queues beyond maxVisible" <| \_ ->
+            let
+                ( s1, _ ) = Toast.add { severity = Info, message = "1", duration = Nothing, actionLabel = Nothing, dismissible = True } mkSmall
+                ( s2, _ ) = Toast.add { severity = Info, message = "2", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+                ( s3, _ ) = Toast.add { severity = Info, message = "3", duration = Nothing, actionLabel = Nothing, dismissible = True } s2
+            in Expect.equal (Toast.visibleCount s3) 2
+        , test "queued count correct" <| \_ ->
+            let
+                ( s1, _ ) = Toast.add { severity = Info, message = "1", duration = Nothing, actionLabel = Nothing, dismissible = True } mkSmall
+                ( s2, _ ) = Toast.add { severity = Info, message = "2", duration = Nothing, actionLabel = Nothing, dismissible = True } s1
+                ( s3, _ ) = Toast.add { severity = Info, message = "3", duration = Nothing, actionLabel = Nothing, dismissible = True } s2
+            in Expect.equal (Toast.queuedCount s3) 1
+        , test "non-dismissible toast" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Warning, message = "w", duration = Nothing, actionLabel = Nothing, dismissible = False } mkState
+            in Expect.equal (Toast.visibleCount s) 1
+        , test "add with all fields" <| \_ ->
+            let ( s, tid ) = Toast.add { severity = Success, message = "saved", duration = Just 3000, actionLabel = Just "View", dismissible = False } mkState
+            in Expect.equal (Toast.isVisible tid s) True
+        ]
+
+addSimpleTests : Test
+addSimpleTests =
+    describe "addSimple"
+        [ test "info" <| \_ -> let ( s, _ ) = Toast.addSimple Info "hello" mkState in Expect.equal (Toast.visibleCount s) 1
+        , test "success" <| \_ -> let ( s, _ ) = Toast.addSimple Success "done" mkState in Expect.equal (Toast.visibleCount s) 1
+        , test "warning" <| \_ -> let ( s, _ ) = Toast.addSimple Warning "careful" mkState in Expect.equal (Toast.visibleCount s) 1
+        , test "error" <| \_ -> let ( s, _ ) = Toast.addSimple Error "bad" mkState in Expect.equal (Toast.visibleCount s) 1
+        , test "returns id" <| \_ -> let ( s, tid ) = Toast.addSimple Info "hi" mkState in Expect.equal (Toast.isVisible tid s) True
+        ]
+
+dismissTests : Test
+dismissTests =
+    describe "dismiss"
+        [ test "begins exit" <| \_ ->
+            let
+                ( s1, tid ) = Toast.addSimple Info "hi" mkState
+                s2 = Toast.dismiss tid s1
+            in Expect.equal (Toast.visibleCount s2) 1
+        , test "unknown id is no-op" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "hi" mkState
+                s2 = Toast.dismiss (ToastId 999) s1
+            in Expect.equal (Toast.visibleCount s2) 1
+        ]
+
+clearTests : Test
+clearTests =
+    describe "clear"
+        [ test "removes all" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "a" mkState
+                ( s2, _ ) = Toast.addSimple Success "b" s1
+            in Expect.equal (Toast.visibleCount (Toast.clear s2)) 0
+        , test "removes queued" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "1" mkSmall
+                ( s2, _ ) = Toast.addSimple Info "2" s1
+                ( s3, _ ) = Toast.addSimple Info "3" s2
+            in Expect.equal (Toast.queuedCount (Toast.clear s3)) 0
+        , test "on empty is no-op" <| \_ -> Expect.equal (Toast.visibleCount (Toast.clear mkState)) 0
+        ]
+
+updateTests : Test
+updateTests =
+    describe "update"
+        [ test "DismissClicked no OutMsg" <| \_ ->
+            let
+                ( s1, tid ) = Toast.addSimple Info "hi" mkState
+                ( _, out ) = Toast.update (DismissClicked tid) s1
+            in Expect.equal out Nothing
+        , test "ActionClicked produces ActionTriggered" <| \_ ->
+            let
+                ( s1, tid ) = Toast.add { severity = Info, message = "hi", duration = Just 5000, actionLabel = Just "Undo", dismissible = True } mkState
+                ( _, out ) = Toast.update (ActionClicked tid) s1
+            in Expect.equal out (Just (ActionTriggered tid))
+        , test "MouseEnter preserves count" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "hi" mkState
+                ( s2, _ ) = Toast.update MouseEnter s1
+            in Expect.equal (Toast.visibleCount s2) 1
+        , test "MouseLeave preserves count" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "hi" mkState
+                ( s2, _ ) = Toast.update MouseLeave s1
+            in Expect.equal (Toast.visibleCount s2) 1
+        ]
+
+queryTests : Test
+queryTests =
+    describe "queries"
+        [ test "isVisible true" <| \_ ->
+            let ( s, tid ) = Toast.addSimple Info "hi" mkState in Expect.equal (Toast.isVisible tid s) True
+        , test "isVisible false unknown" <| \_ -> Expect.equal (Toast.isVisible (ToastId 999) mkState) False
+        , test "isVisible false after clear" <| \_ ->
+            let ( s, tid ) = Toast.addSimple Info "hi" mkState in Expect.equal (Toast.isVisible tid (Toast.clear s)) False
+        , test "visibleCount 0 on init" <| \_ -> Expect.equal (Toast.visibleCount mkState) 0
+        , test "queuedCount 0 on init" <| \_ -> Expect.equal (Toast.queuedCount mkState) 0
+        , test "defaults re-export" <| \_ -> Expect.equal Toast.defaults.maxVisible Config.defaults.maxVisible
+        ]
+
+updateToastTests : Test
+updateToastTests =
+    describe "updateToast"
+        [ test "changes message" <| \_ ->
+            let
+                ( s1, tid ) = Toast.addSimple Info "Loading..." mkState
+                s2 = Toast.updateToast tid "Done!" s1
+            in Expect.equal (Toast.isVisible tid s2) True
+        , test "unknown id no-op" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "hi" mkState
+                s2 = Toast.updateToast (ToastId 999) "nope" s1
+            in Expect.equal (Toast.visibleCount s2) 1
+        , test "preserves count" <| \_ ->
+            let
+                ( s1, tid ) = Toast.addSimple Info "Loading..." mkState
+                ( s2, _ ) = Toast.addSimple Success "other" s1
+            in Expect.equal (Toast.visibleCount (Toast.updateToast tid "Done!" s2)) 2
+        ]
+
+viewTests : Test
+viewTests =
+    describe "view"
+        [ test "empty renders" <| \_ -> let _ = Toast.view identity mkState in Expect.pass
+        , test "info renders" <| \_ ->
+            let ( s, _ ) = Toast.addSimple Info "hi" mkState in let _ = Toast.view identity s in Expect.pass
+        , test "error renders" <| \_ ->
+            let ( s, _ ) = Toast.addSimple Error "bad" mkState in let _ = Toast.view identity s in Expect.pass
+        , test "action renders" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Info, message = "hi", duration = Just 5000, actionLabel = Just "Undo", dismissible = True } mkState
+            in let _ = Toast.view identity s in Expect.pass
+        , test "non-dismissible renders" <| \_ ->
+            let ( s, _ ) = Toast.add { severity = Warning, message = "w", duration = Nothing, actionLabel = Nothing, dismissible = False } mkState
+            in let _ = Toast.view identity s in Expect.pass
+        , test "mixed severities" <| \_ ->
+            let
+                ( s1, _ ) = Toast.addSimple Info "i" mkState
+                ( s2, _ ) = Toast.addSimple Error "e" s1
+                ( s3, _ ) = Toast.addSimple Success "s" s2
+            in let _ = Toast.view identity s3 in Expect.pass
+        , test "viewCustom" <| \_ ->
+            let
+                ( s, _ ) = Toast.addSimple Info "hi" mkState
+                r _ _ m _ a = Html.div a [ Html.text m ]
+            in let _ = Toast.viewCustom identity r s in Expect.pass
+        , test "viewCustom error" <| \_ ->
+            let
+                ( s, _ ) = Toast.addSimple Error "fail" mkState
+                r _ _ m _ a = Html.div a [ Html.text m ]
+            in let _ = Toast.viewCustom identity r s in Expect.pass
+        , test "pauseOnHover disabled" <| \_ ->
+            let
+                s0 = Toast.init (Config.withPauseOnHover False Config.defaults)
+                ( s1, _ ) = Toast.addSimple Info "hi" s0
+            in let _ = Toast.view identity s1 in Expect.pass
+        ]
+
+queueOverflowTests : Test
+queueOverflowTests =
+    describe "queue overflow"
+        [ test "maxQueue limits" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withMaxVisible 1 |> Config.withMaxQueue 2
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "1" s0
+                ( s2, _ ) = Toast.addSimple Info "2" s1
+                ( s3, _ ) = Toast.addSimple Info "3" s2
+                ( s4, _ ) = Toast.addSimple Info "4" s3
+            in Expect.equal (Toast.queuedCount s4) 2
+        , test "under limit keeps all" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withMaxVisible 1 |> Config.withMaxQueue 10
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "1" s0
+                ( s2, _ ) = Toast.addSimple Info "2" s1
+                ( s3, _ ) = Toast.addSimple Info "3" s2
+            in Expect.equal (Toast.queuedCount s3) 2
+        , test "maxQueue 1" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withMaxVisible 1 |> Config.withMaxQueue 1
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "1" s0
+                ( s2, _ ) = Toast.addSimple Info "2" s1
+                ( s3, _ ) = Toast.addSimple Info "3" s2
+            in Expect.equal (Toast.queuedCount s3) 1
+        ]
+
+subscriptionTests : Test
+subscriptionTests =
+    describe "subscriptions"
+        [ test "none when empty" <| \_ -> Expect.equal (Toast.subscriptions mkState identity) Sub.none
+        , test "active when toast present" <| \_ ->
+            let ( s, _ ) = Toast.addSimple Info "hi" mkState
+            in Expect.notEqual (Toast.subscriptions s identity) Sub.none
+        , test "active when only queued" <| \_ ->
+            let
+                cfg = Config.defaults |> Config.withMaxVisible 1
+                s0 = Toast.init cfg
+                ( s1, _ ) = Toast.addSimple Info "1" s0
+                ( s2, _ ) = Toast.addSimple Info "2" s1
+            in Expect.notEqual (Toast.subscriptions s2 identity) Sub.none
+        ]

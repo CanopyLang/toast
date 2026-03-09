@@ -1,0 +1,262 @@
+module Toast exposing
+    ( State, Msg(..), OutMsg(..)
+    , Severity(..), TransitionState(..), Toast, ToastId(..)
+    , init, update, view, viewCustom, subscriptions
+    , add, addSimple, dismiss, clear, updateToast
+    , isVisible, visibleCount, queuedCount
+    , defaults
+    )
+
+{-| Accessible toast notification system with queue management,
+auto-dismiss timers, transition states, and ARIA live regions.
+
+Error toasts default to no auto-dismiss per WCAG 2.2.1 guidance.
+Polite and assertive toasts use separate ARIA live regions.
+
+@docs State, Msg, OutMsg
+@docs Severity, TransitionState, Toast, ToastId
+@docs init, update, view, viewCustom, subscriptions
+@docs add, addSimple, dismiss, clear, updateToast
+@docs isVisible, visibleCount, queuedCount, defaults
+-}
+
+import Html
+import Html.Attributes as Attr
+import Html.Events as Events
+import Time
+import Toast.Config as Config exposing (Config)
+
+
+type State = State StateRecord
+
+type alias StateRecord =
+    { config : Config, active : List ActiveToast
+    , queued : List QueuedToast, nextId : Int, hovered : Bool
+    }
+
+type alias ActiveToast =
+    { id : ToastId, severity : Severity, message : String
+    , dismissible : Bool, hasAction : Bool, actionLabel : String
+    , transition : TransitionState, remainingMs : Int
+    , durationMs : Int, hasDuration : Bool
+    }
+
+type alias QueuedToast =
+    { id : ToastId, severity : Severity, message : String
+    , dismissible : Bool, hasAction : Bool, actionLabel : String
+    , durationMs : Int, hasDuration : Bool
+    }
+
+type ToastId = ToastId Int
+
+type Msg
+    = DismissClicked ToastId
+    | ActionClicked ToastId
+    | Tick Time.Posix
+    | MouseEnter
+    | MouseLeave
+
+type OutMsg = Dismissed ToastId | ActionTriggered ToastId
+
+type Severity = Info | Success | Warning | Error
+
+type TransitionState = Entering | Active | Exiting
+
+type alias Toast =
+    { severity : Severity, message : String, duration : Maybe Int
+    , actionLabel : Maybe String, dismissible : Bool
+    }
+
+defaults : Config
+defaults = Config.defaults
+
+init : Config -> State
+init config =
+    State { config = config, active = [], queued = [], nextId = 0, hovered = False }
+
+update : Msg -> State -> ( State, Maybe OutMsg )
+update msg (State state) =
+    case msg of
+        DismissClicked tid -> ( State (beginExit tid state), Nothing )
+        ActionClicked tid -> ( State (beginExit tid state), Just (ActionTriggered tid) )
+        Tick _ -> ( State (tickState state), Nothing )
+        MouseEnter -> ( State { state | hovered = True }, Nothing )
+        MouseLeave -> ( State { state | hovered = False }, Nothing )
+
+beginExit : ToastId -> StateRecord -> StateRecord
+beginExit tid state =
+    { state | active = List.map (setExiting tid state.config.exitDurationMs) state.active }
+
+setExiting : ToastId -> Int -> ActiveToast -> ActiveToast
+setExiting tid exitMs t =
+    if t.id == tid then { t | transition = Exiting, remainingMs = exitMs } else t
+
+tickState : StateRecord -> StateRecord
+tickState state =
+    let
+        ticked = List.map (tickOne state.hovered state.config 100) state.active
+        alive = List.filter isAlive ticked
+        slots = state.config.maxVisible - List.length alive
+        promoted = List.map (promoteQueued state.config) (List.take slots state.queued)
+        leftover = List.drop slots state.queued
+    in
+    { state | active = alive ++ promoted, queued = leftover }
+
+isAlive : ActiveToast -> Bool
+isAlive t = t.remainingMs > 0
+
+tickOne : Bool -> Config -> Int -> ActiveToast -> ActiveToast
+tickOne hov config dt toast =
+    case toast.transition of
+        Entering ->
+            if toast.remainingMs - dt <= 0 then
+                { toast | transition = Active, remainingMs = if toast.hasDuration then toast.durationMs else 999999 }
+            else
+                { toast | remainingMs = toast.remainingMs - dt }
+        Active ->
+            if not toast.hasDuration then toast
+            else if hov && config.pauseOnHover then toast
+            else if toast.remainingMs - dt <= 0 then { toast | transition = Exiting, remainingMs = config.exitDurationMs }
+            else { toast | remainingMs = toast.remainingMs - dt }
+        Exiting ->
+            { toast | remainingMs = toast.remainingMs - dt }
+
+promoteQueued : Config -> QueuedToast -> ActiveToast
+promoteQueued config q =
+    { id = q.id, severity = q.severity, message = q.message
+    , dismissible = q.dismissible, hasAction = q.hasAction
+    , actionLabel = q.actionLabel, transition = Entering
+    , remainingMs = config.enterDurationMs
+    , durationMs = q.durationMs, hasDuration = q.hasDuration
+    }
+
+subscriptions : State -> (Msg -> msg) -> Sub msg
+subscriptions (State state) toMsg =
+    if List.isEmpty state.active && List.isEmpty state.queued then Sub.none
+    else Time.every 100 (wrapTick toMsg)
+
+wrapTick : (Msg -> msg) -> Time.Posix -> msg
+wrapTick toMsg t = toMsg (Tick t)
+
+add : Toast -> State -> ( State, ToastId )
+add toast (State state) =
+    let
+        newId = ToastId state.nextId
+        hasDur = case toast.duration of
+            Just _ -> True
+            Nothing -> toast.severity /= Error
+        durMs = case toast.duration of
+            Just ms -> ms
+            Nothing -> if toast.severity == Error then 0 else state.config.defaultDuration
+        hasAct = case toast.actionLabel of
+            Just _ -> True
+            Nothing -> False
+        actLbl = Maybe.withDefault "" toast.actionLabel
+        entry = { id = newId, severity = toast.severity, message = toast.message, dismissible = toast.dismissible, hasAction = hasAct, actionLabel = actLbl, durationMs = durMs, hasDuration = hasDur }
+        allQueued = capQueue state.config.maxQueue (state.queued ++ [ entry ])
+        slots = state.config.maxVisible - List.length state.active
+        promoted = List.map (promoteQueued state.config) (List.take slots allQueued)
+        leftover = List.drop slots allQueued
+    in
+    ( State { state | active = state.active ++ promoted, queued = leftover, nextId = state.nextId + 1 }, newId )
+
+capQueue : Int -> List QueuedToast -> List QueuedToast
+capQueue maxQ q =
+    if List.length q > maxQ then List.drop (List.length q - maxQ) q else q
+
+addSimple : Severity -> String -> State -> ( State, ToastId )
+addSimple sev msg state =
+    add { severity = sev, message = msg, duration = Nothing, actionLabel = Nothing, dismissible = True } state
+
+dismiss : ToastId -> State -> State
+dismiss tid (State state) = State (beginExit tid state)
+
+clear : State -> State
+clear (State state) = State { state | active = [], queued = [] }
+
+updateToast : ToastId -> String -> State -> State
+updateToast tid newMsg (State state) =
+    State { state | active = List.map (setMessage tid newMsg) state.active }
+
+setMessage : ToastId -> String -> ActiveToast -> ActiveToast
+setMessage tid newMsg t =
+    if t.id == tid then { t | message = newMsg } else t
+
+isVisible : ToastId -> State -> Bool
+isVisible tid (State state) = List.any (hasId tid) state.active
+
+hasId : ToastId -> ActiveToast -> Bool
+hasId tid t = t.id == tid
+
+visibleCount : State -> Int
+visibleCount (State state) = List.length state.active
+
+queuedCount : State -> Int
+queuedCount (State state) = List.length state.queued
+
+view : (Msg -> msg) -> State -> Html.Html msg
+view toMsg (State state) =
+    let
+        polite = List.filter isPolite state.active
+        assertive = List.filter isAssertive state.active
+        hover = if state.config.pauseOnHover then [ Events.onMouseEnter (toMsg MouseEnter), Events.onMouseLeave (toMsg MouseLeave) ] else []
+    in
+    Html.div
+        ([ Attr.attribute "role" "region", Attr.attribute "aria-label" "Notifications", Attr.attribute "data-position" (Config.positionToString state.config.position) ] ++ hover)
+        [ Html.node "ol" [ Attr.attribute "role" "status", Attr.attribute "aria-live" "polite", Attr.attribute "aria-atomic" "false", Attr.attribute "aria-relevant" "additions" ] (List.map (viewToast toMsg) polite)
+        , Html.node "ol" [ Attr.attribute "role" "alert", Attr.attribute "aria-live" "assertive", Attr.attribute "aria-atomic" "false", Attr.attribute "aria-relevant" "additions" ] (List.map (viewToast toMsg) assertive)
+        ]
+
+isPolite : ActiveToast -> Bool
+isPolite t = t.severity /= Error
+
+isAssertive : ActiveToast -> Bool
+isAssertive t = t.severity == Error
+
+viewToast : (Msg -> msg) -> ActiveToast -> Html.Html msg
+viewToast toMsg entry =
+    let
+        dismiss_ = if entry.dismissible then Html.button [ Events.onClick (toMsg (DismissClicked entry.id)), Attr.attribute "aria-label" "Dismiss notification" ] [ Html.text "\u{00D7}" ] else Html.text ""
+        action_ = if entry.hasAction then Html.button [ Events.onClick (toMsg (ActionClicked entry.id)) ] [ Html.text entry.actionLabel ] else Html.text ""
+        role_ = toastRole entry.severity
+    in
+    Html.node "li" [ Attr.attribute "data-severity" (sevStr entry.severity), Attr.attribute "data-state" (transStr entry.transition), Attr.attribute "role" role_ ] [ Html.div [] [ Html.text entry.message ], action_, dismiss_ ]
+
+toastRole : Severity -> String
+toastRole sev = if sev == Error then "alert" else "status"
+
+viewCustom : (Msg -> msg) -> (ToastId -> Severity -> String -> TransitionState -> List (Html.Attribute msg) -> Html.Html msg) -> State -> Html.Html msg
+viewCustom toMsg renderFn (State state) =
+    let
+        polite = List.filter isPolite state.active
+        assertive = List.filter isAssertive state.active
+        hover = if state.config.pauseOnHover then [ Events.onMouseEnter (toMsg MouseEnter), Events.onMouseLeave (toMsg MouseLeave) ] else []
+        render entry = renderFn entry.id entry.severity entry.message entry.transition (toastAttrs entry)
+    in
+    Html.div
+        ([ Attr.attribute "role" "region", Attr.attribute "aria-label" "Notifications", Attr.attribute "data-position" (Config.positionToString state.config.position) ] ++ hover)
+        [ Html.node "ol" [ Attr.attribute "role" "status", Attr.attribute "aria-live" "polite", Attr.attribute "aria-atomic" "false", Attr.attribute "aria-relevant" "additions" ] (List.map render polite)
+        , Html.node "ol" [ Attr.attribute "role" "alert", Attr.attribute "aria-live" "assertive", Attr.attribute "aria-atomic" "false", Attr.attribute "aria-relevant" "additions" ] (List.map render assertive)
+        ]
+
+toastAttrs : ActiveToast -> List (Html.Attribute msg)
+toastAttrs entry =
+    [ Attr.attribute "data-severity" (sevStr entry.severity)
+    , Attr.attribute "data-state" (transStr entry.transition)
+    , Attr.attribute "role" (toastRole entry.severity)
+    ]
+
+sevStr : Severity -> String
+sevStr sev =
+    case sev of
+        Info -> "info"
+        Success -> "success"
+        Warning -> "warning"
+        Error -> "error"
+
+transStr : TransitionState -> String
+transStr tr =
+    case tr of
+        Entering -> "entering"
+        Active -> "active"
+        Exiting -> "exiting"
